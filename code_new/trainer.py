@@ -1,6 +1,5 @@
 from __future__ import print_function
 from six.moves import range
-from PIL import Image
 
 import torch.backends.cudnn as cudnn
 import torch
@@ -11,13 +10,9 @@ import os
 import time
 
 import numpy as np
-import torchfile
 import pickle
 
 import soundfile as sf
-import re
-import math
-from wavefile import WaveWriter, Format
 
 from miscc.config import cfg
 from miscc.utils import mkdir_p
@@ -46,38 +41,57 @@ class GANTrainer(object):
         self.max_epoch = cfg.TRAIN.MAX_EPOCH
         self.snapshot_interval = cfg.TRAIN.SNAPSHOT_INTERVAL
 
-        s_gpus = cfg.GPU_ID.split(',')
-        self.gpus = [int(ix) for ix in s_gpus]
-        self.num_gpus = len(self.gpus)
+        requested_gpus = [
+            int(ix) for ix in cfg.GPU_ID.split(',') if int(ix) >= 0
+        ]
+        self.use_cuda = bool(cfg.CUDA and torch.cuda.is_available() and requested_gpus)
+        if cfg.CUDA and not self.use_cuda:
+            print('CUDA was requested but is unavailable; using CPU instead.')
+        cfg.CUDA = self.use_cuda
+        self.gpus = requested_gpus if self.use_cuda else []
+        self.num_gpus = max(1, len(self.gpus))
         self.batch_size = cfg.TRAIN.BATCH_SIZE * self.num_gpus
-        torch.cuda.set_device(self.gpus[0])
-        cudnn.benchmark = True
+        if self.use_cuda:
+            torch.cuda.set_device(self.gpus[0])
+            self.device = torch.device('cuda:%d' % self.gpus[0])
+            cudnn.benchmark = True
+        else:
+            self.device = torch.device('cpu')
+
+    def load_checkpoint(self, path):
+        try:
+            return torch.load(path, map_location=self.device, weights_only=True)
+        except TypeError:
+            return torch.load(path, map_location=self.device)
+
+    def run_model(self, model, inputs):
+        if not isinstance(inputs, tuple):
+            inputs = (inputs,)
+        if self.use_cuda and len(self.gpus) > 1:
+            return nn.parallel.data_parallel(model, inputs, self.gpus)
+        return model(*inputs)
 
     # ############# For training stageI GAN #############
     def load_network_stageI(self):
         from model import STAGE1_G, STAGE1_D
         netG = STAGE1_G()
         netG.apply(weights_init)
-        print(netG)
-        netD = STAGE1_D()
-        netD.apply(weights_init)
-        print(netD)
+        netD = None
+        if cfg.TRAIN.FLAG or cfg.NET_D != '':
+            netD = STAGE1_D()
+            netD.apply(weights_init)
 
         if cfg.NET_G != '':
-            state_dict = \
-                torch.load(cfg.NET_G,
-                           map_location=lambda storage, loc: storage)
+            state_dict = self.load_checkpoint(cfg.NET_G)
             netG.load_state_dict(state_dict)
             print('Load from: ', cfg.NET_G)
         if cfg.NET_D != '':
-            state_dict = \
-                torch.load(cfg.NET_D,
-                           map_location=lambda storage, loc: storage)
+            state_dict = self.load_checkpoint(cfg.NET_D)
             netD.load_state_dict(state_dict)
             print('Load from: ', cfg.NET_D)
-        if cfg.CUDA:
-            netG.cuda()
-            netD.cuda()
+        netG.to(self.device)
+        if netD is not None:
+            netD.to(self.device)
         return netG, netD
 
     # ############# For training stageII GAN  #############
@@ -87,36 +101,30 @@ class GANTrainer(object):
         Stage1_G = STAGE1_G()
         netG = STAGE2_G(Stage1_G)
         netG.apply(weights_init)
-        print(netG)
         if cfg.NET_G != '':
-            state_dict = \
-                torch.load(cfg.NET_G,
-                           map_location=lambda storage, loc: storage)
+            state_dict = self.load_checkpoint(cfg.NET_G)
             netG.load_state_dict(state_dict)
             print('Load from: ', cfg.NET_G)
         elif cfg.STAGE1_G != '':
-            state_dict = \
-                torch.load(cfg.STAGE1_G,
-                           map_location=lambda storage, loc: storage)
+            state_dict = self.load_checkpoint(cfg.STAGE1_G)
             netG.STAGE1_G.load_state_dict(state_dict)
             print('Load from: ', cfg.STAGE1_G)
         else:
             print("Please give the Stage1_G path")
             return
 
-        netD = STAGE2_D()
-        netD.apply(weights_init)
+        netD = None
+        if cfg.TRAIN.FLAG or cfg.NET_D != '':
+            netD = STAGE2_D()
+            netD.apply(weights_init)
         if cfg.NET_D != '':
-            state_dict = \
-                torch.load(cfg.NET_D,
-                           map_location=lambda storage, loc: storage)
+            state_dict = self.load_checkpoint(cfg.NET_D)
             netD.load_state_dict(state_dict)
             print('Load from: ', cfg.NET_D)
-        print(netD)
 
-        if cfg.CUDA:
-            netG.cuda()
-            netD.cuda()
+        netG.to(self.device)
+        if netD is not None:
+            netD.to(self.device)
         return netG, netD
 
     def train(self, data_loader, stage=1):
@@ -295,99 +303,62 @@ class GANTrainer(object):
         # self.summary_writer.close()
 
 
-    def sample(self,file_path,stage=1):
+    def sample(self, file_path, stage=1):
         if stage == 1:
             netG, _ = self.load_network_stageI()
         else:
             netG, _ = self.load_network_stageII()
         netG.eval()
 
-        time_list =[]
-
-
-       
-
-        embedding_path = file_path
-        with open(embedding_path, 'rb') as f:
+        with open(file_path, 'rb') as f:
             embeddings_pickle = pickle.load(f)
-    
-    
-    
-        embeddings_list =[]
-        num_embeddings = len(embeddings_pickle)
-        for b in range (num_embeddings):
-            embeddings_list.append(embeddings_pickle[b])
-    
-        embeddings = np.array(embeddings_list)
-    
-        save_dir_GAN = "Generated_RIRs"
-        mkdir_p(save_dir_GAN)    
-    
-             
-        
-        normalize_embedding = []
-          
-    
-        batch_size = np.minimum(num_embeddings, self.batch_size)
-    
-       
-        count = 0
-        count_this = 0
-        while count < num_embeddings:
 
-            iend = count + batch_size
-            if iend > num_embeddings:
-                iend = num_embeddings
-                count = num_embeddings - batch_size
-            embeddings_batch = embeddings[count:iend]
+        embeddings = np.asarray(embeddings_pickle, dtype=np.float32)
+        if embeddings.ndim != 2 or embeddings.shape[1] != cfg.TEXT.DIMENSION:
+            raise ValueError(
+                'Expected embeddings with shape (N, %d), got %s'
+                % (cfg.TEXT.DIMENSION, embeddings.shape)
+            )
 
+        num_embeddings = len(embeddings)
+        if num_embeddings == 0:
+            raise ValueError('The embedding file is empty: %s' % file_path)
 
+        save_dir_GAN = 'Generated_RIRs'
+        mkdir_p(save_dir_GAN)
+        batch_size = min(num_embeddings, self.batch_size)
 
-            txt_embedding = Variable(torch.FloatTensor(embeddings_batch))
-            if cfg.CUDA:
-                txt_embedding = txt_embedding.cuda()
-    
-            #######################################################
-             # (2) Generate fake images
-            ######################################################
-            start_t = time.time()
-            inputs = (txt_embedding)
-            _, fake_RIRs,c_code = \
-                nn.parallel.data_parallel(netG, inputs, self.gpus)
-            end_t = time.time()
-            diff_t = end_t - start_t
-            time_list.append(diff_t)
-    
-            RIR_batch_size = batch_size #int(batch_size/2)
-            print("batch_size ", RIR_batch_size)
-            channel_size = 64
-            
-            for i in range(channel_size):
-                fs =16000
-                wave_name = "RIR-"+str(count+i)+".wav"
-                save_name_GAN = '%s/%s' % (save_dir_GAN,wave_name)
-                print("wave : ",save_name_GAN)
-                res = {}
-                res_buffer = []
-                rate = 16000
-                res['rate'] = rate
-    
-                wave_GAN = fake_RIRs[i].data.cpu().numpy()
-                wave_GAN = np.array(wave_GAN[0])
-    
-            
-                res_buffer.append(wave_GAN)
-                res['samples'] = np.zeros((len(res_buffer), np.max([len(ps) for ps in res_buffer])))
-                for i, c in enumerate(res_buffer):
-                    res['samples'][i, :len(c)] = c
+        with torch.no_grad():
+            for start in range(0, num_embeddings, batch_size):
+                end = min(start + batch_size, num_embeddings)
+                txt_embedding = torch.as_tensor(
+                    embeddings[start:end], device=self.device
+                )
 
-                w = WaveWriter(save_name_GAN, channels=np.shape(res['samples'])[0], samplerate=int(res['rate']))
-                w.write(np.array(res['samples'])) 
-                w.close()
+                if self.use_cuda:
+                    torch.cuda.synchronize(self.device)
+                start_t = time.time()
+                _, fake_RIRs, _ = self.run_model(netG, txt_embedding)
+                if self.use_cuda:
+                    torch.cuda.synchronize(self.device)
+                elapsed = time.time() - start_t
+                generated = fake_RIRs.detach().cpu().numpy()
 
-            print("counter = ",count)
-            count = count+64
-            count_this = count_this+1
+                for offset, wave in enumerate(generated):
+                    wave_path = os.path.join(
+                        save_dir_GAN, 'RIR-%d.wav' % (start + offset)
+                    )
+                    sf.write(
+                        wave_path,
+                        np.squeeze(wave),
+                        16000,
+                        subtype='FLOAT'
+                    )
+
+                print(
+                    'Generated %d/%d RIRs in %.3f seconds'
+                    % (end, num_embeddings, elapsed)
+                )
 
 
             

@@ -1,7 +1,5 @@
 from __future__ import print_function
-import torch.backends.cudnn as cudnn
 import torch
-import torchvision.transforms as transforms
 
 import argparse
 import os
@@ -37,7 +35,9 @@ if __name__ == "__main__":
     args = parse_args()
     if args.cfg_file is not None:
         cfg_from_file(args.cfg_file)
-    if args.gpu_id != -1:
+    if args.gpu_id == '-1':
+        cfg.CUDA = False
+    else:
         cfg.GPU_ID = args.gpu_id
     if args.data_dir != '':
         cfg.DATA_DIR = args.data_dir

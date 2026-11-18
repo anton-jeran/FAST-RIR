@@ -1,16 +1,11 @@
 import os
 import errno
 import numpy as np
+import soundfile as sf
 
-from copy import deepcopy
 from miscc.config import cfg
-from scipy.io.wavfile import write
-from torch.nn import init
 import torch
 import torch.nn as nn
-import torchvision.utils as vutils
-from wavefile import WaveWriter, Format
-import RT60
 from multiprocessing import Pool
 
 
@@ -68,6 +63,8 @@ def compute_discriminator_loss(netD, real_RIRs, fake_RIRs,
 
 
 def compute_generator_loss(epoch,netD,real_RIRs, fake_RIRs, real_labels, conditions, gpus):
+    import RT60
+
     criterion = nn.BCELoss()
     loss = nn.L1Loss() #nn.MSELoss()
     loss1 = nn.MSELoss()
@@ -183,10 +180,8 @@ def save_RIR_results(data_RIR, fake, epoch, RIR_dir):
             # #print("real_IR ", real_IR.size)
             # #print("max real_IR ", max(real_IR[0]))
             # #print("min real_IR ", min(real_IR[0]))
-            r = WaveWriter(real_RIR_path, channels=1, samplerate=fs)
-            r.write(np.array(real_IR))
-            f = WaveWriter(fake_RIR_path, channels=1, samplerate=fs)
-            f.write(np.array(fake_IR))           
+            sf.write(real_RIR_path, np.squeeze(real_IR), fs, subtype='FLOAT')
+            sf.write(fake_RIR_path, np.squeeze(fake_IR), fs, subtype='FLOAT')
 
 
             # write(real_RIR_path,fs,real_IR)
@@ -209,8 +204,7 @@ def save_RIR_results(data_RIR, fake, epoch, RIR_dir):
             fake_RIR_path = RIR_dir+"/small_fake_sample"+str(i)+"_epoch_"+str(epoch)+".wav"
             fs =16000
             fake_IR = np.array(fake[i].to("cpu").detach())
-            f = WaveWriter(fake_RIR_path, channels=1, samplerate=fs)
-            f.write(np.array(fake_IR))
+            sf.write(fake_RIR_path, np.squeeze(fake_IR), fs, subtype='FLOAT')
             
             # write(fake_RIR_path,fs,fake[i].astype(np.float32))
 

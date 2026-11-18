@@ -5,16 +5,11 @@ from __future__ import unicode_literals
 
 
 import torch.utils.data as data
-# from PIL import Image
 import soundfile as sf
-import PIL
 import os
 import os.path
 import pickle
-import random
 import numpy as np
-import pandas as pd
-from scipy import signal
 
 from miscc.config import cfg
 

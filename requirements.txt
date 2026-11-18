@@ -1,0 +1,7 @@
+easydict>=1.10
+numpy
+python-dateutil
+PyYAML>=5.1
+six
+soundfile
+torch

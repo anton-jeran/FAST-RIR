@@ -1,0 +1,9 @@
+/.DS_Store
+/.venv/
+**/__pycache__/
+*.py[cod]
+/data/
+/generate/
+/output/
+/code_new/Generated_RIRs/
+/example1.pickle

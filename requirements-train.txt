@@ -1,0 +1,4 @@
+-r requirements.txt
+acoustics
+scipy<1.17
+tqdm
